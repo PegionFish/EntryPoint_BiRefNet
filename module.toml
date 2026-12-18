@@ -41,6 +41,7 @@ openvino = { OPENVINO_DEVICE = "{device_name}" }
 # 的 ONNX 文件名约定与获取路线见 modules/birefnet/README.md「权重获取」。
 [[models]]
 id = "birefnet-general"
+capabilities = ["matte"]
 name = "BiRefNet General (通用抠图)"
 source = "huggingface"
 repo_id = "ZhengPeng7/BiRefNet"
@@ -49,14 +50,60 @@ size_estimate_mb = 930
 vram_estimate_mb = 1000
 default = true
 
+# ModelScope 镜像（2026-12-13 核实）：modelscope/BiRefNet 的 model.safetensors
+# sha256 = 9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154，
+# 与 HF 主源同名文件**逐字节一致**。
+[[models.mirrors]]
+source = "modelscope"
+repo_id = "modelscope/BiRefNet"
+
 [[models]]
 id = "birefnet-portrait"
+capabilities = ["matte"]
 name = "BiRefNet Portrait (人像抠图)"
 source = "huggingface"
 repo_id = "ZhengPeng7/BiRefNet-portrait"
 target_dir = "birefnet-portrait"
 size_estimate_mb = 930
 vram_estimate_mb = 972
+
+# ModelScope 镜像（2026-12-13 核实）：freepik/BiRefNet-portrait 的 model.safetensors
+# sha256 = 4a4eb3a5469b75f0cccaec6772c22fc30e6c12ed429c2c0ba71b43e3d8d97182，
+# 与 HF 主源同名文件**逐字节一致**。
+[[models.mirrors]]
+source = "modelscope"
+repo_id = "freepik/BiRefNet-portrait"
+
+# ── BiRefNet-V2（上游 2026-12-04 发布；2026-12-13 核实）────────────────────
+# 核实结论（HF API + 上游 README/模型卡）：
+#   * 上游**没有**通用档 `ZhengPeng7/BiRefNet-V2`，只发布论文基准档 V2-DIS5K /
+#     V2-COD / V2-HRSOD / V2_lite-DIS5K；README 明示「通用权重尚未发布，实际应用
+#     仍用 BiRefNet v1」。故本档取旗舰 DIS5K 基准档，**不替代** general/portrait。
+#   * 与 v1 不同，官方 `onnx/` 目录**存在**：onnx/model.onnx（fp32, 1.25GB）、
+#     model_fp16.onnx(626MB)、model_int8/quantized/uint8(354MB)。
+#   * ONNX 与 torch 对齐由上游给出：fp32 平均绝对差 2.9e-8、mask IoU 1.0000/1.0000。
+#   * 输入 input_image 1x3x1024x1024 float32、输出 output_image 1x1x1024x1024 logits；
+#     预处理同 preprocessor_config.json（1024 + ImageNet mean/std）——与本 adapter 一致。
+#   * 走 source=url 单文件直链：整仓 snapshot 会拖 safetensors + 5 个 ONNX 变体（~3.5GB）。
+#     落盘文件名为 URL 尾段 `model.onnx`，adapter 的「目录内恰有一个 *.onnx」宽容分支可识别。
+#   * 显存为**未实测保守值**：上游 ORT+GPU 进程峰值 10.2 GiB（含 CUDA context，A4500）。
+#   * 下载源（2026-12-13 ModelScope 优先）：ModelScope 仓 freepik/BiRefNet-V2-DIS5K 的
+#     onnx/model.onnx = 1,251,744,247 bytes，sha256 = 7d0e39e5daf93491f0266424908e6abd9ae1871bca5780459d347e2bea69576a
+#     与 HF 同名文件**逐字节一致**，resolve 直链 HEAD 200 → 主源改 ModelScope 直链。
+[[models]]
+id = "birefnet-v2-dis5k"
+capabilities = ["matte"]
+name = "BiRefNet-V2 DIS5K (官方 ONNX fp32，论文基准档/非通用抠图)"
+source = "url"
+url = "https://modelscope.cn/models/freepik/BiRefNet-V2-DIS5K/resolve/master/onnx/model.onnx"
+target_dir = "birefnet-v2-dis5k"
+size_estimate_mb = 1194
+# 完整性门禁（MODULE_SPEC §2.4）：source=url 单文件直链必须声明 sha256，缺省即跳过校验。
+# 2026-12-13 本机实算 models/birefnet-v2-dis5k/model.onnx，与 ModelScope / HF API 记录三方一致。
+sha256 = "7d0e39e5daf93491f0266424908e6abd9ae1871bca5780459d347e2bea69576a"
+# 2026-12-13 本机实测（RTX 5090 D / CUDA 13.3 / onnxruntime-gpu 1.32）：进程 GPU 专用内存峰值
+# 10816 MB（含 CUDA context），matte 冷启 3.1 s / 热 0.47 s（输入 4608x1280）。
+vram_estimate_mb = 10816
 
 [interface]
 type = "http"
@@ -65,10 +112,12 @@ ready_timeout_secs = 180
 
 [[interface.capabilities]]
 name = "matte"
+extension = "image.matte"
+model_override = true
 description = "图像 alpha 抠图，输出透明 PNG（保留原分辨率，边缘精细）"
 input_type = "image"
 output_type = "image"
 max_file_size_mb = 100
 
 [interface.capabilities.params]
-model = { type = "string", default = "", description = "变体覆盖（birefnet-general/birefnet-portrait）；缺省用激活变体" }
+model = { type = "string", default = "", description = "变体覆盖（birefnet-general/birefnet-portrait/birefnet-v2-dis5k）；缺省用激活变体" }

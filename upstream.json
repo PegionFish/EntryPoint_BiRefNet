@@ -4,8 +4,8 @@
   "module_name": "BiRefNet 图像抠图",
   "module_version": "0.1.0",
   "adapted_from": "https://github.com/PegionFish/EntryPoint",
-  "entrypoint_commit": "d74d40f1",
-  "synced_at": "2026-08-26",
+  "entrypoint_commit": "ed280bcc",
+  "synced_at": "2026-12-18",
   "models": [
     "birefnet-general",
     "birefnet-portrait"

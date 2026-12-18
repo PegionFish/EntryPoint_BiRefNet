@@ -115,11 +115,11 @@ class ResolveProvidersTest(unittest.TestCase):
 
 class SiblingSyncTest(unittest.TestCase):
     @unittest.skipUnless(_SIBLING_ORT_EP.is_file(), "rembg module not present yet")
-    def test_onnx_matting_copy_is_byte_identical(self):
+    def test_sibling_copy_is_byte_identical(self):
         mine = Path(__file__).resolve().parents[1] / "ort_ep.py"
         a = hashlib.sha256(mine.read_bytes()).hexdigest()
         b = hashlib.sha256(_SIBLING_ORT_EP.read_bytes()).hexdigest()
-        self.assertEqual(a, b, "rembg/onnx-matting 的 ort_ep.py 必须保持字节一致")
+        self.assertEqual(a, b, "birefnet/rembg 的 ort_ep.py 必须保持字节一致")
 
 
 if __name__ == "__main__":

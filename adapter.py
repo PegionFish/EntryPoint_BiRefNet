@@ -46,6 +46,9 @@ EP_MODELS_ROOT: str = os.getenv("EP_MODELS_ROOT", "")
 MODEL_TARGET_DIRS: Dict[str, str] = {
     "birefnet-general": "birefnet-general",
     "birefnet-portrait": "birefnet-portrait",
+    # BiRefNet-V2 基准档（官方 onnx/model.onnx 直链落位，文件名 model.onnx，
+    # 由 resolve_local_model_file 的「目录内恰有一个 *.onnx」分支识别）
+    "birefnet-v2-dis5k": "birefnet-v2-dis5k",
 }
 
 # BiRefNet 输入规格（官方 repo config：input size 1024x1024）
@@ -60,17 +63,29 @@ class ModelLocalMissingError(RuntimeError):
     """请求的模型本地 ONNX 权重缺失：明确报错并给出获取指引。"""
 
 
+class ModelSelectionError(ValueError):
+    """params.model 指定了未知变体（→400 INVALID_PARAMS）。"""
+
+
 def resolve_local_model_file(model_name: str) -> Optional[Path]:
     """解析 model_name 的本地 ONNX 文件路径。
 
     命名约定：<target_dir>/<model_name>.onnx（如 birefnet-general/
     birefnet-general.onnx）；目录内无约定名但恰有一个 *.onnx 时按手动放置宽容接受。
+
+    未知变体（不在 MODEL_TARGET_DIRS 且不是激活 EP_MODEL_NAME）直接抛
+    ModelSelectionError；EP_MODEL_DIR 仅当请求的就是激活变体（或 EP_MODEL_NAME
+    为空）时作为候选，避免把激活目录权重静默当成别的变体返回。
     """
+    if model_name not in MODEL_TARGET_DIRS and model_name != EP_MODEL_NAME:
+        raise ModelSelectionError(
+            f"未知的模型变体: {model_name!r}；可选: {', '.join(MODEL_TARGET_DIRS)}"
+        )
     candidates: List[Path] = []
     target = MODEL_TARGET_DIRS.get(model_name)
     if target and EP_MODELS_ROOT:
         candidates.append(Path(EP_MODELS_ROOT) / target)
-    if EP_MODEL_DIR:
+    if EP_MODEL_DIR and (model_name == EP_MODEL_NAME or not EP_MODEL_NAME):
         candidates.append(Path(EP_MODEL_DIR))
     for d in candidates:
         exact = d / f"{model_name}.onnx"
@@ -106,8 +121,49 @@ def _sess_opts():
         return None
 
 
+def _preload_cuda_dlls(ort) -> None:
+    """CUDA/ROCm 后端下预加载 nvidia pip 包提供的 CUDA/cuDNN 动态库。
+
+    onnxruntime-gpu wheel 不携带 CUDA 运行库与 cuDNN；自 ORT 1.21 起提供
+    preload_dlls()，把 site-packages/nvidia/*/bin 纳入 DLL 搜索路径。不调用时
+    CUDA EP 会在首个 Conv 报 "cuDNN is unavailable or disabled"（本机 2026-12-13
+    实测：CUDA 13.3 + onnxruntime-gpu 1.32 + nvidia-cudnn-cu13 9.29）。
+    其余后端（cpu/openvino）跳过，preload 失败仅告警不阻断（CPU EP 兜底）。
+    """
+    if EP_BACKEND.strip().lower() not in ("cuda", "rocm"):
+        return
+    preload = getattr(ort, "preload_dlls", None)
+    if preload is None:
+        logger.warning("onnxruntime 无 preload_dlls()，CUDA EP 可能回落 CPU")
+        return
+    try:
+        preload()
+        logger.info("已预加载 CUDA/cuDNN 动态库（onnxruntime.preload_dlls）")
+    except Exception as exc:  # pragma: no cover - 防御路径
+        logger.warning("preload_dlls 失败（CUDA EP 可能回落 CPU）: %s", exc)
+
+
 _sessions: Dict[str, object] = {}
 _effective_providers: List[str] = []
+
+
+def _degradation() -> tuple:
+    """按 ADAPTER_API §2.2 判定 EP 静默降级，返回 (degraded, degraded_reason)。
+
+    会话尚未创建（懒加载）时实际挂载未知 → (False, "")，不谎报；
+    会话创建后若请求的 EP 未全部挂载（ORT 静默回落 CPU）→ degraded=True，
+    并列出缺失的 EP。
+    """
+    if not _sessions:
+        return False, ""
+    requested = provider_names(PROVIDERS)
+    missing = [p for p in requested if p not in _effective_providers]
+    if not missing:
+        return False, ""
+    return True, (
+        f"requested EPs not active after session creation: {', '.join(missing)}; "
+        f"effective={_effective_providers}"
+    )
 
 app = FastAPI(
     title="EntryPoint birefnet adapter",
@@ -150,6 +206,7 @@ def _get_session(model_name: str):
     try:
         import onnxruntime as ort
 
+        _preload_cuda_dlls(ort)
         session = ort.InferenceSession(
             str(model_path),
             sess_options=_sess_opts(),
@@ -162,6 +219,12 @@ def _get_session(model_name: str):
             time.time() - t0,
             _effective_providers,
         )
+        _degraded, _reason = _degradation()
+        if _degraded:
+            logger.warning(
+                "EP 静默降级：%s（推理可能实际跑在 CPU 上，/info 的 device 字段不反映这一点）",
+                _reason,
+            )
         return session
     except Exception as exc:
         logger.exception("Failed to load session: %s", exc)
@@ -242,6 +305,7 @@ async def health():
 
 @app.get("/info")
 async def info():
+    degraded, degraded_reason = _degradation()
     return {
         "module": "birefnet",
         "version": "0.1.0",
@@ -253,6 +317,11 @@ async def info():
         "ep_backend": EP_BACKEND,
         "requested_providers": provider_names(PROVIDERS),
         "providers": _effective_providers,
+        # ADAPTER_API §2.2：实际挂载可见性（会话创建后的真实 EP 列表）；
+        # 会话未创建时 effective 为空、degraded=false（未知，不谎报）
+        "effective_providers": list(_effective_providers),
+        "degraded": degraded,
+        "degraded_reason": degraded_reason,
     }
 
 
@@ -357,6 +426,9 @@ async def predict_matte(
     # ---- 推理 ----
     try:
         output_bytes = _run_matte(input_bytes, model_name)
+    except ModelSelectionError as exc:
+        logger.warning("Unknown model variant requested: %s", exc)
+        return _error(400, "INVALID_PARAMS", str(exc))
     except ModelLocalMissingError as exc:
         logger.error("Model weights missing: %s", exc)
         return _error(503, "MODEL_NOT_LOADED", str(exc))

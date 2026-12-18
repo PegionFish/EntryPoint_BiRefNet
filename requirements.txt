@@ -8,3 +8,5 @@ numpy>=2.0,<3.0
 # 注意：onnxruntime / onnxruntime-gpu / onnxruntime-openvino 共享 `onnxruntime`
 # 包命名空间、单 venv 互斥——后端切换依赖 M3 分后端 venv，不要混装。
 onnxruntime>=1.23.2,<2.0.0
+# [[models.mirrors]] 使用 source=modelscope，需要 modelscope 包（2026-12-13 补）。
+modelscope

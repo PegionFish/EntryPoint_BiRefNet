@@ -1,0 +1,12 @@
+# Python 环境与缓存
+.venv/
+__pycache__/
+*.pyc
+.pytest-tmp/
+.pytest_cache/
+
+# 模型权重（module.toml [[models]].target_dir，权重绝不入库）
+models/
+birefnet-general/
+birefnet-portrait/
+birefnet-v2-dis5k/

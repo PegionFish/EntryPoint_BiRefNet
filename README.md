@@ -51,6 +51,7 @@ curl -X POST http://127.0.0.1:8901/predict/matte -F "file=@photo.jpg"
 |---|---|---|---|
 | `birefnet-general` | `birefnet-birefnet-general` | `birefnet-general.onnx` | ~1000 MB |
 | `birefnet-portrait` | `birefnet-birefnet-portrait` | `birefnet-portrait.onnx` | ~972 MB |
+| `birefnet-v2-dis5k` | `birefnet-v2-dis5k` | `model.onnx`（官方直链落盘名） | **10816 MB（2026-12-13 实测）** |
 
 查找顺序：`EP_MODELS_ROOT/<target_dir>/` → `EP_MODEL_DIR/`；目录内无约定名但
 恰有一个 `*.onnx` 时按手动放置宽容接受。
@@ -95,6 +96,41 @@ torch/safetensors 权重、无官方 ONNX 可直链，故运行时消费的 ONNX
 
 **响应**（契约同 rembg adapter）：`{status:"completed", output_type:"file",
 result:<输出路径>, output_path:<输出路径>, metadata:{model,...}, elapsed_seconds}`。
+
+## 新模型档说明：BiRefNet-V2（`birefnet-v2-dis5k`）
+
+| 项 | 内容 |
+|---|---|
+| 档位 id | `birefnet-v2-dis5k`（**不设** `default`；默认档仍是 `birefnet-general`，现有两档 id/target_dir/行为未改动） |
+| 获取方式 | `source = "url"` 直链 `https://huggingface.co/ZhengPeng7/BiRefNet-V2-DIS5K/resolve/main/onnx/model.onnx` → `models/birefnet-v2-dis5k/model.onnx`（约 1194 MB） |
+| 上游 | [ZhengPeng7/BiRefNet-V2-DIS5K](https://huggingface.co/ZhengPeng7/BiRefNet-V2-DIS5K)（2026-12-04 发布，arXiv:2611.11272）；权重 MIT，backbone 为 DINOv3-L，另附 `LICENSE-DINOv3.md` |
+| 与旧档差异 | 架构换代：Swin-L→DINOv3-L（仅末段微调）、BN/ReLU→LN/GELU、双分支解码器；可训练参数 215M→84.9M。上游论文口径：DIS5K maxF .896→.936、HCE 916→736；1024² bf16 单卡 15.3→18.4 FPS、峰值显存 3.5→3.2 GB |
+| 依赖 | 无新增：同一 ONNX Runtime 多 EP 路径；输入 `input_image` 1×3×1024×1024 float32、输出 `output_image` 1×1×1024×1024 logits，预处理（1024² + ImageNet mean/std）与 v1 档一致，adapter 推理逻辑无需改动 |
+
+### 核实结果（2026-12-13，HF API + 上游 README/模型卡）
+
+- 上游**没有**通用档 `ZhengPeng7/BiRefNet-V2`：仅发布 V2-DIS5K / V2-COD / V2-HRSOD /
+  V2_lite-DIS5K 四个论文基准档。
+- 官方 `onnx/` 目录**存在**（与 v1 不同）：`model.onnx`(fp32, 1.25GB)、`model_fp16.onnx`(626MB)、
+  `model_int8|quantized|uint8.onnx`(354MB)。
+- ONNX 与 torch 精度对齐由上游给出：fp32 平均绝对差 2.9e-8、mask IoU 1.0000/1.0000
+  （fp16 3.5e-5 / 0.9996，q8 3.6e-4 / 0.9966）。
+
+### 已知限制与未核实项
+
+- **不是通用抠图档**：上游 README 明示「Models for general use in practical applications:
+  *Not available yet*… the general-use weights of BiRefNet (v1) remain the ones to use in
+  applications」。本档训练集为 DIS5K-TR，**不替代** `birefnet-general` / `birefnet-portrait`。
+- **已实机验证（2026-12-13）**：RTX 5090 D / CUDA 13.3 / onnxruntime-gpu 1.32，
+  `params.model = "birefnet-v2-dis5k"` 跑通 `matte`（输入 4608×1280 → RGBA，alpha 0–255，
+  透明像素 86.8%）；冷启 3.1 s / 热 0.47 s；进程 GPU 专用内存峰值 **10816 MB**（含 CUDA
+  context）、工作集 ≈1444 MB（`vram_estimate_mb` 已回填）。权重取自 ModelScope
+  `freepik/BiRefNet-V2-DIS5K` 的 `onnx/model.onnx`（sha256 `7d0e39e5…69576a`）。
+  未验证：openvino / rocm EP；上游的 ONNX↔torch 对齐数据本模块未复测。
+- 落盘文件名为 URL 尾段 `model.onnx`（平台 URL 源按 basename 落盘），依赖 adapter
+  「目录内恰有一个 `*.onnx`」分支识别；若手动放入多个 ONNX，需按 `<model_id>.onnx` 命名。
+- 上游的 fp16 / int8 / uint8 ONNX 与其余 V2 基准档（COD / HRSOD / lite）**未声明为档位**，
+  需要时按上述命名约定手动放置。
 
 ## 许可
 
